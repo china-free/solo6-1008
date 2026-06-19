@@ -1,5 +1,3 @@
-const { STATUS_INTENTS } = require("./generator");
-
 const TEMPLATE_REGEX = /\{\{(\w+)\}\}/g;
 
 function replaceTemplates(input, vars) {
@@ -12,10 +10,18 @@ function replaceTemplates(input, vars) {
   });
 }
 
-function buildUrl(baseUrl, routePath, pathParams, intent, vars) {
+function buildUrl(baseUrl, routePath, pathParams, strategy, vars) {
   let url = routePath;
   for (const [name, param] of Object.entries(pathParams)) {
-    const value = getPathParamValue(name, param, intent);
+    const instruction = strategy && strategy.path ? strategy.path[name] : null;
+    let value;
+    if (!instruction || instruction.use === "default") {
+      value = param.example !== undefined ? param.example : `<${name}>`;
+    } else if (instruction.use === "override") {
+      value = instruction.value;
+    } else {
+      value = param.example !== undefined ? param.example : `<${name}>`;
+    }
     url = url.replace(`{${name}}`, value);
   }
   url = `${baseUrl}${url}`;
@@ -23,81 +29,38 @@ function buildUrl(baseUrl, routePath, pathParams, intent, vars) {
   return url;
 }
 
-function getPathParamValue(name, param, intent) {
-  switch (intent) {
-    case STATUS_INTENTS.NOT_FOUND: {
-      const schema = param.schema || {};
-      if (schema.type === "integer" || schema.type === "number") {
-        return "99999";
-      }
-      if (schema.type === "string") {
-        return "non-existent-" + (param.example || name);
-      }
-      return "__not_found__";
-    }
-    case STATUS_INTENTS.BAD_REQUEST:
-    case STATUS_INTENTS.UNPROCESSABLE: {
-      const schema = param.schema || {};
-      if (schema.type === "integer" || schema.type === "number") {
-        return "NaN-invalid";
-      }
-      if (schema.format === "uuid") {
-        return "not-a-uuid";
-      }
-      if (schema.enum && schema.enum.length > 0) {
-        return "__not_in_enum__";
-      }
-      return param.example || `<${name}>`;
-    }
-    default:
-      return param.example || `<${name}>`;
-  }
-}
-
-function buildQueryParams(queryParams, intent, vars) {
+function buildQueryParams(queryParams, strategy, vars) {
   const result = {};
   for (const [name, param] of Object.entries(queryParams)) {
+    const instruction = strategy && strategy.query ? strategy.query[name] : null;
+    if (instruction && instruction.use === "drop") continue;
+
     let value;
-    switch (intent) {
-      case STATUS_INTENTS.BAD_REQUEST:
-      case STATUS_INTENTS.UNPROCESSABLE: {
-        const schema = param.schema || {};
-        if (schema.type === "integer" || schema.type === "number") {
-          value = "not-a-number";
-        } else if (schema.enum && schema.enum.length > 0) {
-          value = "__invalid_enum__";
-        } else if (param.required) {
-          continue;
-        } else {
-          value = param.example || "";
-        }
-        break;
-      }
-      default:
-        value = param.example || "";
+    if (!instruction || instruction.use === "default") {
+      value = param.example !== undefined ? param.example : "";
+    } else if (instruction.use === "override") {
+      value = instruction.value;
+    } else {
+      value = param.example !== undefined ? param.example : "";
     }
     result[name] = replaceTemplates(String(value), vars);
   }
   return result;
 }
 
-function buildHeaders(headerParams, intent, vars) {
+function buildHeaders(headerParams, strategy, vars) {
   const result = {};
   for (const [name, param] of Object.entries(headerParams)) {
+    const instruction = strategy && strategy.header ? strategy.header[name] : null;
+    if (instruction && instruction.use === "drop") continue;
+
     let value;
-    switch (intent) {
-      case STATUS_INTENTS.UNAUTHORIZED:
-        continue;
-      case STATUS_INTENTS.FORBIDDEN: {
-        if (/auth/i.test(name) || /token/i.test(name) || /bearer/i.test(name)) {
-          value = "invalid-forbidden-token-xyz";
-        } else {
-          value = param.example || "";
-        }
-        break;
-      }
-      default:
-        value = param.example || "";
+    if (!instruction || instruction.use === "default") {
+      value = param.example !== undefined ? param.example : "";
+    } else if (instruction.use === "override") {
+      value = instruction.value;
+    } else {
+      value = param.example !== undefined ? param.example : "";
     }
     result[name] = replaceTemplates(String(value), vars);
   }
