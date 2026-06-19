@@ -79,16 +79,16 @@ async function runTests(opts) {
 }
 
 async function executeTest(tc, baseUrl, vars, statusOnly) {
-  const url = buildUrl(baseUrl, tc.path, tc.parameters.path, vars);
-  const queryParams = buildQueryParams(tc.parameters.query, vars);
-  const headerParams = buildHeaders(tc.parameters.header, vars);
+  const url = buildUrl(baseUrl, tc.path, tc.parameters.path, tc.intent, vars);
+  const queryParams = buildQueryParams(tc.parameters.query, tc.intent, vars);
+  const headerParams = buildHeaders(tc.parameters.header, tc.intent, vars);
 
   const fullUrl = appendQueryParams(url, queryParams);
   const start = Date.now();
 
   let response;
   try {
-    response = await httpRequest(tc.method, fullUrl, headerParams, tc.requestBody, vars);
+    response = await httpRequest(tc.method, fullUrl, headerParams, tc.requestBody, vars, tc.intent);
   } catch (err) {
     const duration = Date.now() - start;
     return {
@@ -130,13 +130,16 @@ function appendQueryParams(url, params) {
   return `${url}${url.includes("?") ? "&" : "?"}${qs}`;
 }
 
-function httpRequest(method, url, headers, requestBody, vars) {
+function httpRequest(method, url, headers, requestBody, vars, intent) {
   return new Promise((resolve, reject) => {
     let body = null;
     if (requestBody && requestBody.content) {
       const jsonContent = requestBody.content["application/json"];
       if (jsonContent && jsonContent.schema) {
-        body = JSON.stringify(generateExampleFromSchema(jsonContent.schema));
+        const example = generateExampleFromSchema(jsonContent.schema, intent);
+        if (example !== null && example !== undefined) {
+          body = JSON.stringify(example);
+        }
       }
     }
 
@@ -182,33 +185,176 @@ function httpRequest(method, url, headers, requestBody, vars) {
   });
 }
 
-function generateExampleFromSchema(schema) {
+function generateExampleFromSchema(schema, intent, contextStack) {
   if (!schema) return null;
-  if (schema.example !== undefined) return schema.example;
+  const ctx = contextStack || { missingRequiredRemoved: false };
+
+  const { STATUS_INTENTS } = require("./generator");
+
+  if (schema.example !== undefined) {
+    if (intent === STATUS_INTENTS.BAD_REQUEST || intent === STATUS_INTENTS.UNPROCESSABLE || intent === STATUS_INTENTS.CONFLICT) {
+      return mutateValue(schema.example, schema, intent, ctx);
+    }
+    return schema.example;
+  }
 
   if (schema.type === "object") {
-    const obj = {};
-    const props = schema.properties || {};
-    for (const [key, propSchema] of Object.entries(props)) {
-      obj[key] = generateExampleFromSchema(propSchema);
-    }
-    return obj;
+    return generateObjectExample(schema, intent, ctx);
   }
 
   if (schema.type === "array") {
     if (schema.items) {
-      return [generateExampleFromSchema(schema.items)];
+      const item = generateExampleFromSchema(schema.items, intent, ctx);
+      return [item];
     }
     return [];
   }
 
+  let baseValue;
   const defaults = {
     string: "string",
     integer: 0,
     number: 0.0,
     boolean: true,
   };
-  return defaults[schema.type] || null;
+  baseValue = defaults[schema.type] || null;
+
+  if (intent === STATUS_INTENTS.BAD_REQUEST || intent === STATUS_INTENTS.UNPROCESSABLE || intent === STATUS_INTENTS.CONFLICT) {
+    baseValue = mutateValue(baseValue, schema, intent, ctx);
+  }
+  return baseValue;
+}
+
+function generateObjectExample(schema, intent, ctx) {
+  const { STATUS_INTENTS } = require("./generator");
+  const props = schema.properties || {};
+  const requiredFields = new Set(schema.required || []);
+  const keys = Object.keys(props);
+
+  if (intent === STATUS_INTENTS.BAD_REQUEST && requiredFields.size > 0 && !ctx.missingRequiredRemoved) {
+    ctx.missingRequiredRemoved = true;
+    const firstRequired = [...requiredFields][0];
+    const obj = {};
+    for (const key of keys) {
+      if (key === firstRequired) continue;
+      obj[key] = generateExampleFromSchema(props[key], intent, ctx);
+    }
+    return obj;
+  }
+
+  if (intent === STATUS_INTENTS.UNPROCESSABLE && !ctx.fieldMutated) {
+    ctx.fieldMutated = true;
+    const formats = ["email", "uuid", "date", "date-time"];
+    let formatKey = null;
+    for (const key of keys) {
+      const ps = props[key];
+      if (ps && ps.format && formats.includes(ps.format)) {
+        formatKey = key;
+        break;
+      }
+    }
+    if (!formatKey) {
+      for (const key of keys) {
+        const ps = props[key];
+        if (ps && (ps.maxLength || ps.minLength || ps.pattern || ps.enum)) {
+          formatKey = key;
+          break;
+        }
+      }
+    }
+    const obj = {};
+    for (const key of keys) {
+      if (key === formatKey) {
+        obj[key] = mutateValue(
+          props[key].example !== undefined ? props[key].example : null,
+          props[key],
+          intent,
+          ctx
+        );
+      } else {
+        obj[key] = generateExampleFromSchema(props[key], STATUS_INTENTS.SUCCESS, ctx);
+      }
+    }
+    return obj;
+  }
+
+  if (intent === STATUS_INTENTS.CONFLICT) {
+    const obj = {};
+    for (const key of keys) {
+      const propSchema = props[key];
+      if (key === "id" && !requiredFields.has(key)) continue;
+      obj[key] = generateExampleFromSchema(propSchema, intent, ctx);
+    }
+    return obj;
+  }
+
+  const obj = {};
+  for (const key of keys) {
+    const propSchema = props[key];
+    obj[key] = generateExampleFromSchema(propSchema, intent, ctx);
+  }
+
+  if (intent === STATUS_INTENTS.BAD_REQUEST || intent === STATUS_INTENTS.UNPROCESSABLE) {
+    if (keys.length > 0) {
+      const lastKey = keys[keys.length - 1];
+      obj[lastKey] = mutateValue(obj[lastKey], props[lastKey], intent, ctx);
+    }
+  }
+
+  return obj;
+}
+
+function mutateValue(value, schema, intent, ctx) {
+  const { STATUS_INTENTS } = require("./generator");
+  const type = schema.type || (typeof value === "number" ? (Number.isInteger(value) ? "integer" : "number") : typeof value);
+
+  if (intent === STATUS_INTENTS.CONFLICT) {
+    if (type === "string") return "duplicate-" + (value || "value");
+    if (type === "integer" || type === "number") return -1;
+    return value;
+  }
+
+  if (schema.enum && schema.enum.length > 0) {
+    return "__invalid_enum_value__";
+  }
+
+  switch (type) {
+    case "integer":
+      return "not-an-integer";
+    case "number":
+      return "not-a-number";
+    case "boolean":
+      return "not-a-boolean";
+    case "string":
+      if (schema.format === "email") return "not-an-email";
+      if (schema.format === "uuid") return "not-a-uuid";
+      if (schema.format === "date") return "2020-13-99";
+      if (schema.format === "date-time") return "invalid-datetime";
+      if (schema.pattern) return "__does_not_match_pattern__";
+      if (schema.maxLength && typeof value === "string") {
+        return "a".repeat(schema.maxLength + 5);
+      }
+      if (schema.minLength && typeof value === "string" && value.length < schema.minLength) {
+        return value ? value.slice(0, Math.max(0, schema.minLength - 2)) : "x";
+      }
+      return value;
+    case "array":
+      if (schema.maxItems !== undefined) {
+        const items = [];
+        for (let i = 0; i < (schema.maxItems || 0) + 5; i++) {
+          items.push(schema.items ? generateExampleFromSchema(schema.items, STATUS_INTENTS.SUCCESS) : i);
+        }
+        return items;
+      }
+      if (schema.minItems !== undefined && schema.minItems > 0) {
+        return [];
+      }
+      return value;
+    case "object":
+      return "__not_an_object_marker__" + JSON.stringify(value || {});
+    default:
+      return value;
+  }
 }
 
 function parseEnvVars(pairs) {

@@ -15,6 +15,16 @@ paths:
           schema:
             type: integer
             example: 10
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - available
+              - pending
+              - sold
+            example: available
       responses:
         "200":
           description: A list of pets
@@ -29,8 +39,23 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Pet"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     post:
       operationId: createPet
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: X-Request-Id
+          in: header
+          required: true
+          schema:
+            type: string
+            example: req-123
       requestBody:
         required: true
         content:
@@ -44,6 +69,36 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Pet"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Unprocessable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /pets/{petId}:
     get:
       operationId: getPetById
@@ -61,6 +116,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Pet"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: Not found
           content:
@@ -68,6 +129,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
   schemas:
     Pet:
       type: object
@@ -100,8 +165,15 @@ components:
         name:
           type: string
           example: "Buddy"
+          minLength: 1
+          maxLength: 50
         tag:
           type: string
+          example: "dog"
+        email:
+          type: string
+          format: email
+          example: "owner@pet.com"
     Error:
       type: object
       required:

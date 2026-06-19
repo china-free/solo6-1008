@@ -1,5 +1,37 @@
 const METHODS = ["get", "post", "put", "patch", "delete", "head", "options"];
 
+const STATUS_INTENTS = {
+  SUCCESS: "success",
+  CREATED: "created",
+  NO_CONTENT: "no_content",
+  BAD_REQUEST: "bad_request",
+  UNAUTHORIZED: "unauthorized",
+  FORBIDDEN: "forbidden",
+  NOT_FOUND: "not_found",
+  CONFLICT: "conflict",
+  UNPROCESSABLE: "unprocessable",
+  RATE_LIMITED: "rate_limited",
+  SERVER_ERROR: "server_error",
+  OTHER: "other",
+};
+
+function classifyStatus(statusCode) {
+  if (statusCode === 200) return STATUS_INTENTS.SUCCESS;
+  if (statusCode === 201) return STATUS_INTENTS.CREATED;
+  if (statusCode === 204) return STATUS_INTENTS.NO_CONTENT;
+  if (statusCode === 400) return STATUS_INTENTS.BAD_REQUEST;
+  if (statusCode === 401) return STATUS_INTENTS.UNAUTHORIZED;
+  if (statusCode === 403) return STATUS_INTENTS.FORBIDDEN;
+  if (statusCode === 404) return STATUS_INTENTS.NOT_FOUND;
+  if (statusCode === 409) return STATUS_INTENTS.CONFLICT;
+  if (statusCode === 422) return STATUS_INTENTS.UNPROCESSABLE;
+  if (statusCode === 429) return STATUS_INTENTS.RATE_LIMITED;
+  if (statusCode >= 500) return STATUS_INTENTS.SERVER_ERROR;
+  if (statusCode >= 200 && statusCode < 300) return STATUS_INTENTS.SUCCESS;
+  if (statusCode >= 400 && statusCode < 500) return STATUS_INTENTS.BAD_REQUEST;
+  return STATUS_INTENTS.OTHER;
+}
+
 function generateTestCases(spec, options) {
   const cases = [];
   const paths = spec.paths || {};
@@ -12,18 +44,34 @@ function generateTestCases(spec, options) {
       if (options.path && !routePath.includes(options.path)) continue;
       if (options.method && method.toLowerCase() !== options.method.toLowerCase()) continue;
 
-      for (const [statusCode, response] of Object.entries(operation.responses || {})) {
+      const securityRequirements = operation.security || spec.security || [];
+      const authHeaders = extractAuthHeaders(securityRequirements, spec.components && spec.components.securitySchemes);
+
+      const statuses = Object.entries(operation.responses || {});
+      const hasSuccess = statuses.some(([code]) => {
+        const s = parseInt(code, 10);
+        return s >= 200 && s < 300 && s !== 204;
+      });
+
+      for (const [statusCode, response] of statuses) {
         if (statusCode.startsWith("1") || statusCode === "default") continue;
+        const parsedStatus = parseInt(statusCode, 10);
+        const intent = classifyStatus(parsedStatus);
+
+        const params = buildParameters(pathItem.parameters, operation.parameters);
+        Object.assign(params.header, authHeaders);
 
         const testCase = {
-          name: `${method.toUpperCase()} ${routePath} -> ${statusCode}`,
+          name: `${method.toUpperCase()} ${routePath} -> ${statusCode} [${intent}]`,
           method: method.toUpperCase(),
           path: routePath,
           operationId: operation.operationId || null,
-          parameters: buildParameters(pathItem.parameters, operation.parameters),
+          parameters: params,
           requestBody: operation.requestBody || null,
-          expectedStatus: parseInt(statusCode, 10),
+          expectedStatus: parsedStatus,
           responseSchema: resolveSchema(response),
+          intent,
+          hasSuccessResponse: hasSuccess,
           operation,
         };
 
@@ -33,6 +81,33 @@ function generateTestCases(spec, options) {
   }
 
   return cases;
+}
+
+function extractAuthHeaders(securityRequirements, securitySchemes) {
+  const headers = {};
+  if (!securityRequirements || !securitySchemes) return headers;
+
+  for (const requirement of securityRequirements) {
+    for (const schemeName of Object.keys(requirement)) {
+      const scheme = securitySchemes[schemeName];
+      if (!scheme) continue;
+      if (scheme.type === "http" && scheme.scheme === "bearer") {
+        headers["Authorization"] = {
+          required: true,
+          schema: { type: "string" },
+          example: "Bearer valid-token-abc123",
+        };
+      } else if (scheme.type === "apiKey" && scheme.in === "header") {
+        headers[scheme.name] = {
+          required: true,
+          schema: { type: "string" },
+          example: "api-key-xyz",
+        };
+      }
+    }
+  }
+
+  return headers;
 }
 
 function buildParameters(...paramSources) {
@@ -58,4 +133,4 @@ function resolveSchema(response) {
   return jsonContent.schema;
 }
 
-module.exports = { generateTestCases };
+module.exports = { generateTestCases, STATUS_INTENTS };
