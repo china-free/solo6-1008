@@ -1,0 +1,17 @@
+{
+  "name": "oapi-test",
+  "version": "1.0.0",
+  "description": "OpenAPI 3.0 contract testing CLI tool",
+  "main": "src/cli.js",
+  "bin": {
+    "oapi-test": "./src/cli.js"
+  },
+  "scripts": {
+    "test": "node src/cli.js"
+  },
+  "dependencies": {
+    "commander": "^12.0.0",
+    "js-yaml": "^4.1.0"
+  },
+  "license": "MIT"
+}
